@@ -12,14 +12,14 @@ using static SDL.SDL3;
 [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
 static unsafe SDL_AppResult SDL_AppInit(nint* appState, int argc, byte** argv)
 {
-    SDL_SetAppMetadata("TurtleSpc", "1.0", "io.github.vrabbers.turtlespc");
+    SDL_SetAppMetadata("TurtleSpc"u8, "1.0"u8, "io.github.vrabbers.turtlespc"u8);
 
     if (!SDL_Init(SDL_InitFlags.SDL_INIT_AUDIO | SDL_InitFlags.SDL_INIT_VIDEO))
     {
         throw new ApplicationException("Could not initialize SDL");
     }
 
-    SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
+    SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1"u8);
 
     if (!SDL_CreateWindowAndRenderer("TurtleSpc"u8, 640, 480, 0, windowPtr, rendererPtr))
     {
@@ -68,11 +68,22 @@ static unsafe SDL_AppResult SDL_AppIterate(nint appState)
     {
         for (var i = 0; i < buf.Length / 2; i++)
         {
-            SDL_SetRenderDrawColor(renderer, 100, 100, 255, 255);
-            SDL_RenderPoint(renderer, (i * 640) / (buf.Length / 2), 240 + (buf[2 * i] * 480) / short.MaxValue);
-            
-            SDL_SetRenderDrawColor(renderer, 255, 100, 100, 255);
-            SDL_RenderPoint(renderer, (i * 640) / (buf.Length / 2), 240 + (buf[2 * i + 1] * 480) / short.MaxValue);
+            var leftChannelY = 240 + (buf[2 * i] * 480) / short.MaxValue;
+            var rightChannelY =  240 + (buf[2 * i + 1] * 480) / short.MaxValue;
+
+            if (leftChannelY == rightChannelY) 
+            {
+                SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+                SDL_RenderPoint(renderer, (i * 640) / (buf.Length / 2), leftChannelY);
+            }
+            else 
+            {
+                SDL_SetRenderDrawColor(renderer, 100, 100, 255, 255);
+                SDL_RenderPoint(renderer, (i * 640) / (buf.Length / 2), leftChannelY);
+                
+                SDL_SetRenderDrawColor(renderer, 255, 100, 100, 255);
+                SDL_RenderPoint(renderer, (i * 640) / (buf.Length / 2), rightChannelY);
+            }
         }
     }
     finally

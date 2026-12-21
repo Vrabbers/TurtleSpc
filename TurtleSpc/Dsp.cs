@@ -31,7 +31,7 @@ public sealed class Dsp(byte[] aram)
         Sustain,
     }
 
-    private static readonly ulong[] TimerDividers =
+    private static readonly ushort[] TimerDividers =
     [
         0, 2048, 1536,
         1280, 1024, 768,
@@ -46,7 +46,7 @@ public sealed class Dsp(byte[] aram)
         2, 1
     ];
 
-    private static readonly ulong[] TimerOffsets =
+    private static readonly ushort[] TimerOffsets =
     [
          0, 0, 1040,
         536, 0, 1040,
@@ -61,7 +61,7 @@ public sealed class Dsp(byte[] aram)
         0, 0
     ];
 
-    private static readonly int[] GaussianCoefficients =
+    private static readonly short[] GaussianCoefficients =
     [
         0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000,
         0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000,
@@ -142,7 +142,7 @@ public sealed class Dsp(byte[] aram)
     private VoiceProps<EnvState> _envStates;
     private bool _keyOnWritten;
 
-    private ushort _noiseSample = 1;
+    private ushort _noiseSample = 0x4000;
 
     private VoiceProps<BrrDecodeBuf> _brrDecodeBuffers;
     private VoiceProps<ushort> _brrBlockAddress;
@@ -220,11 +220,12 @@ public sealed class Dsp(byte[] aram)
 
     private static (int Shift, int Filter, bool Loop, bool End) BrrHeaderDecode(byte header) =>
     (
-        header >> 4,
-        (header >> 2) & 0x03,
-        (header & 0x02) != 0,
-        (header & 0x01) != 0
+        Shift: header >> 4,
+        Filter: (header >> 2) & 0x03,
+        Loop: (header & 0x02) != 0,
+        End: (header & 0x01) != 0
     );
+
     private static int SignExtend15Bit(int val) => ((short)(val << 1)) >> 1;
 
     private void DecodeBrrBlock(int voice)
@@ -255,7 +256,10 @@ public sealed class Dsp(byte[] aram)
         var bufferIndex = _brrBufferIndex[voice];
         for (var i = 0; i < 4; i++)
         {
-            var sample = (vals[i] << shift) >> 1;
+            // Hardware clamps invalid BRR shift values (> 12) to -0x800 for negative nibbles and 0 otherwise.
+            var sample = shift <= 12
+                ? (vals[i] << shift) >> 1
+                : vals[i] < 0 ? -0x800 : 0;
 
             var prev1 = bufferIndex - 1;
             if (prev1 < 0)
@@ -264,12 +268,15 @@ public sealed class Dsp(byte[] aram)
             if (prev2 < 0)
                 prev2 += 12;
 
+            var p1 = _brrDecodeBuffers[voice][prev1];
+            var p2 = _brrDecodeBuffers[voice][prev2];
+
             sample = filter switch
             {
                 0 => sample,
-                1 => sample + 15 * _brrDecodeBuffers[voice][prev1] / 16,
-                2 => sample + 61 * _brrDecodeBuffers[voice][prev1] / 32 - 15 * _brrDecodeBuffers[voice][prev2] / 16,
-                3 => sample + 115 * _brrDecodeBuffers[voice][prev1] / 64 - 13 * _brrDecodeBuffers[voice][prev2] / 16,
+                1 => sample + p1 + ((-p1) >> 4),
+                2 => sample + (p1 << 1) + ((-3 * p1) >> 5) - p2 + (p2 >> 4),
+                3 => sample + (p1 << 1) + ((-13 * p1) >> 6) - p2 + ((3 * p2) >> 4),
                 _ => throw new UnreachableException()
             };
             _brrDecodeBuffers[voice][bufferIndex] = (short)SignExtend15Bit(short.CreateSaturating(sample));
@@ -298,7 +305,10 @@ public sealed class Dsp(byte[] aram)
         Span<short> samplesR = stackalloc short[VoiceCount];
 
         if (ShouldDoAtRate(NoiseFrequency))
-            _noiseSample = (ushort)(((_noiseSample << 1) | ((_noiseSample >> 13) ^ (_noiseSample >> 14)) & 1) & 0x7fff);
+        {
+            var feedback = ((_noiseSample << 13) ^ (_noiseSample << 14)) & 0x4000;
+            _noiseSample = (ushort)(feedback | (_noiseSample >> 1));
+        }
 
         if (_counter % 2 == 0)
         {
@@ -350,18 +360,18 @@ public sealed class Dsp(byte[] aram)
             dacR = short.CreateSaturating(dacR + samplesR[i]);
         }
 
-        dacL = (short)((dacL * MainVolLeft) >> 7);
-        dacR = (short)((dacR * MainVolRight) >> 7);
+        dacL = short.CreateSaturating((dacL * MainVolLeft) >> 7);
+        dacR = short.CreateSaturating((dacR * MainVolRight) >> 7);
+
+        var (enterFirL, enterFirR) = ReadEchoBuffer();
+        EnterFir((short)(enterFirL >> 1), (short)(enterFirR >> 1));
+        var (firL, firR) = CalculateFirSample();
+
+        dacL = short.CreateSaturating(dacL + ((firL * EchoVolLeft) >> 7));
+        dacR = short.CreateSaturating(dacR + ((firR * EchoVolRight) >> 7));
 
         if (!EchoDisable)
         {
-            var (enterFirL, enterFirR) = ReadEchoBuffer();
-            EnterFir((short)(enterFirL >> 1), (short)(enterFirR >> 1));
-            var (firL, firR) = CalculateFirSample();
-
-            dacL = short.CreateSaturating(dacL + ((firL * EchoVolLeft) >> 7));
-            dacR = short.CreateSaturating(dacR + ((firR * EchoVolRight) >> 7));
-
             short echoL = 0;
             short echoR = 0;
 
@@ -369,6 +379,7 @@ public sealed class Dsp(byte[] aram)
             {
                 if (!VoiceEchoOn(i))
                     continue;
+
                 echoL = short.CreateSaturating(echoL + samplesL[i]);
                 echoR = short.CreateSaturating(echoR + samplesR[i]);
             }
@@ -380,20 +391,20 @@ public sealed class Dsp(byte[] aram)
             echoR &= ~1;
 
             WriteToEchoBuffer(echoL, echoR);
-
-            if (_echoIndex == 0)
-                _echoIndexMax = EchoDelay << 9;
-            _echoIndex++;
-            if (_echoIndex >= _echoIndexMax)
-                _echoIndex = 0;
         }
+
+        if (_echoIndex == 0)
+            _echoIndexMax = EchoDelay << 9;
+        _echoIndex++;
+        if (_echoIndex >= _echoIndexMax)
+            _echoIndex = 0;
 
         _counter++;
 
-        if (Mute)
-            return (0, 0);
+        if (!Mute)
+            return (short.CreateSaturating(dacL), short.CreateSaturating(dacR));
 
-        return (short.CreateSaturating(dacL), short.CreateSaturating(dacR));
+        return (0, 0);
     }
 
     private void PollKeyOn()
@@ -482,12 +493,13 @@ public sealed class Dsp(byte[] aram)
         short firR = 0;
         for (var i = 0; i < 7; i++)
         {
-            var (bufferL, bufferR) = _firBuffer[(_firBufferPos - (7 - i)) & 7];
+            var (bufferL, bufferR) = _firBuffer[(_firBufferPos + i) & 7];
             firL += (short)((bufferL * EchoFilterCoefficients(i)) >> 6);
             firR += (short)((bufferR * EchoFilterCoefficients(i)) >> 6);
         }
-        firL = short.CreateSaturating(firL + ((_firBuffer[_firBufferPos].FirL * EchoFilterCoefficients(7)) >> 6));
-        firR = short.CreateSaturating(firR + ((_firBuffer[_firBufferPos].FirR * EchoFilterCoefficients(7)) >> 6));
+        var (newestL, newestR) = _firBuffer[(_firBufferPos + 7) & 7];
+        firL = short.CreateSaturating(firL + ((newestL * EchoFilterCoefficients(7)) >> 6));
+        firR = short.CreateSaturating(firR + ((newestR * EchoFilterCoefficients(7)) >> 6));
         firL &= ~1;
         firR &= ~1;
         return (firL, firR);

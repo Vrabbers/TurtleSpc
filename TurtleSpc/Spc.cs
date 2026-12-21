@@ -156,6 +156,7 @@ public sealed partial class Spc
         if (Dsp is null)
             return Memory[addr]; // Regular memory read.
 #endif
+        
         switch (address)
         {
             case DspDataAddress:
@@ -236,36 +237,48 @@ public sealed partial class Spc
         // returns whether DSP should produce sample.
     }
 
+    
+    private static Exception InvalidSpcFile() => new InvalidDataException("Invalid SPC file");
     public static Spc FromSpcFileStream(Stream stream)
     {
-        using var reader = new BinaryReader(stream);
-        stream.Seek(0x25, SeekOrigin.Begin);
-        var pc = reader.ReadUInt16();
-        var a = reader.ReadByte();
-        var x = reader.ReadByte();
-        var y = reader.ReadByte();
-        var psw = (StatusWord)reader.ReadByte();
-        var s = reader.ReadByte();
-        stream.Seek(0x100, SeekOrigin.Begin);
-        var ram = reader.ReadBytes(0x1_0000);
-        if (ram.Length != 0x1_0000)
-            throw new InvalidDataException("Invalid file");
-        var dsp = new Dsp(ram);
-        for (var i = 0; i < 128; i++)
+        try
         {
-            dsp.Write((byte)i, reader.ReadByte());
+            using var reader = new BinaryReader(stream);
+            stream.Seek(0x21, SeekOrigin.Begin);
+            if (reader.ReadUInt16() != 0x1a1a)
+                throw InvalidSpcFile();
+            stream.Seek(0x25, SeekOrigin.Begin);
+            var pc = reader.ReadUInt16();
+            var a = reader.ReadByte();
+            var x = reader.ReadByte();
+            var y = reader.ReadByte();
+            var psw = (StatusWord)reader.ReadByte();
+            var s = reader.ReadByte();
+            stream.Seek(0x100, SeekOrigin.Begin);
+            var ram = reader.ReadBytes(0x1_0000);
+            if (ram.Length != 0x1_0000)
+                throw InvalidSpcFile();
+            var dsp = new Dsp(ram);
+            for (var i = 0; i < 128; i++)
+            {
+                dsp.Write((byte)i, reader.ReadByte());
+            }
+            var spc = new Spc
+            {
+                A = a,
+                X = x,
+                Y = y,
+                Status = psw,
+                SP = s,
+                PC = pc,
+                Memory = ram,
+                Dsp = dsp
+            };
+            return spc;
         }
-        var spc = new Spc
+        catch (EndOfStreamException)
         {
-            A = a,
-            X = x,
-            Y = y,
-            Status = psw,
-            SP = s,
-            PC = pc,
-            Memory = ram,
-            Dsp = dsp
-        };
-        return spc;
+            throw InvalidSpcFile();
+        }
     }
 }
